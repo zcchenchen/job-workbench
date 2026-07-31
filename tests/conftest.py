@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from job_workbench.config import AppPaths, get_paths, initialize_data_directories
 from job_workbench.database import initialize_database
 from job_workbench.profile.repository import ProfileRepository
 
@@ -34,3 +35,14 @@ def profile_id(repository: ProfileRepository) -> int:
             "summary": "仅用于临时数据库测试。",
         }
     )
+
+
+@pytest.fixture
+def app_paths(tmp_path: Path) -> AppPaths:
+    paths = get_paths(
+        project_root=tmp_path,
+        environ={"JOB_WORKBENCH_DATA_DIR": str(tmp_path / "user_data")},
+    )
+    initialize_data_directories(paths)
+    initialize_database(paths.database_path)
+    return paths
