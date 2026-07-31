@@ -22,3 +22,6 @@ addopts = "-q"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+job_workbench = ["migrations/*.sql"]

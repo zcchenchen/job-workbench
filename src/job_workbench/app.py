@@ -10,6 +10,7 @@ import streamlit as st
 from job_workbench.config import AppPaths, get_paths, initialize_data_directories
 from job_workbench.database import initialize_database
 from job_workbench.logging_config import configure_logging
+from job_workbench.profile.page import render_profile_module
 
 
 def prepare_application() -> AppPaths:
@@ -26,28 +27,29 @@ def _status_text(path: Path) -> str:
     return "可用" if path.exists() else "未初始化"
 
 
-def main() -> None:
-    """渲染仅展示基础状态的首页。"""
-    st.set_page_config(page_title="智能职业机会与求职工作台", page_icon="🧰")
-    paths = prepare_application()
+def _render_home(paths: AppPaths) -> None:
+    """渲染工作台首页。"""
     st.title("智能职业机会与求职工作台")
-    st.success("当前状态：项目基础环境已初始化")
-    st.write("当前阶段：V1基础骨架")
+    st.success("当前状态：职业画像与基础资料库已启用")
+    st.write("当前阶段：第三阶段 A")
     st.subheader("本地状态")
     st.write(f"数据目录状态：{_status_text(paths.data_dir)}")
     st.write(f"SQLite数据库状态：{_status_text(paths.database_path)}")
-    st.subheader("后续计划模块")
-    for module in (
-        "职业画像",
-        "机会发现",
-        "岗位库",
-        "岗位匹配",
-        "简历工作台",
-        "面试训练",
-        "能力补强",
-        "投递跟踪",
-    ):
-        st.write(f"- {module}")
+    st.subheader("业务模块")
+    st.write("- 职业画像：当前可用")
+    for module in ("机会发现", "岗位库", "岗位匹配", "简历工作台", "面试训练", "能力补强", "投递跟踪"):
+        st.write(f"- {module}：尚未实现")
+
+
+def main() -> None:
+    """渲染首页和职业画像模块。"""
+    st.set_page_config(page_title="智能职业机会与求职工作台", page_icon="🧰")
+    paths = prepare_application()
+    page = st.sidebar.radio("导航", ("首页", "职业画像"))
+    if page == "职业画像":
+        render_profile_module(paths)
+    else:
+        _render_home(paths)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+from job_workbench.migration import apply_migrations
+
 
 def connect(database_path: Path) -> sqlite3.Connection:
     """创建带 Row 行工厂的 SQLite 连接，并确保父目录已存在。"""
@@ -16,6 +18,7 @@ def connect(database_path: Path) -> sqlite3.Connection:
     except sqlite3.Error as exc:
         raise RuntimeError(f"无法连接 SQLite 数据库：{database_path}") from exc
     connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
     return connection
 
 
@@ -26,7 +29,7 @@ def database_connection(database_path: Path) -> Iterator[sqlite3.Connection]:
     try:
         yield connection
         connection.commit()
-    except sqlite3.Error:
+    except Exception:
         connection.rollback()
         raise
     finally:
@@ -34,7 +37,7 @@ def database_connection(database_path: Path) -> Iterator[sqlite3.Connection]:
 
 
 def initialize_database(database_path: Path) -> None:
-    """幂等初始化验证用元数据表，不创建任何业务表。"""
+    """幂等初始化基础元数据并执行职业画像阶段迁移。"""
     with database_connection(database_path) as connection:
         connection.execute(
             """
@@ -45,3 +48,4 @@ def initialize_database(database_path: Path) -> None:
             )
             """
         )
+    apply_migrations(database_path)
