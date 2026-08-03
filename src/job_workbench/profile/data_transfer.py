@@ -303,8 +303,17 @@ class ProfileDataService:
                     else None
                 )
                 for table in ("experiences", "projects", "skills", "source_documents"):
+                    document_filter = (
+                        " AND document_type != 'job_description'"
+                        if table == "source_documents"
+                        else ""
+                    )
                     rows = connection.execute(
-                        f"SELECT * FROM {table} WHERE profile_id = ? ORDER BY id",
+                        f"""
+                        SELECT * FROM {table}
+                        WHERE profile_id = ? {document_filter}
+                        ORDER BY id
+                        """,
                         (active_profile_id,),
                     ).fetchall()
                     data[table] = [
@@ -324,6 +333,13 @@ class ProfileDataService:
                         _normalize_export_row("skill_evidence", row) for row in rows
                     ]
                 document_ids = [int(row["id"]) for row in data["source_documents"]]
+                document_id_set = set(document_ids)
+                data["skill_evidence"] = [
+                    row
+                    for row in data["skill_evidence"]
+                    if row.get("source_document_id") is None
+                    or int(row["source_document_id"]) in document_id_set
+                ]
                 if document_ids:
                     placeholders = ",".join("?" for _ in document_ids)
                     rows = connection.execute(
@@ -336,6 +352,15 @@ class ProfileDataService:
                     data["content_evidence_links"] = [
                         _normalize_export_row("content_evidence_links", row)
                         for row in rows
+                    ]
+                    evidence_id_set = {
+                        int(row["id"]) for row in data["skill_evidence"]
+                    }
+                    data["content_evidence_links"] = [
+                        row
+                        for row in data["content_evidence_links"]
+                        if row.get("target_type") != "skill_evidence"
+                        or int(row["target_id"]) in evidence_id_set
                     ]
                 for document in data["source_documents"]:
                     document["stored_relative_path"] = _safe_relative_path(
@@ -627,18 +652,67 @@ class ProfileDataService:
     def _replace(
         self, connection: sqlite3.Connection, payload: dict[str, Any]
     ) -> ImportResult:
-        for table in (
-            "content_evidence_links",
-            "skill_evidence",
-            "projects",
-            "experiences",
-            "skills",
-            "source_documents",
-            "career_preferences",
-            "candidate_profiles",
-        ):
+        data = payload["data"]
+        old_profile = connection.execute(
+            "SELECT id FROM candidate_profiles ORDER BY id LIMIT 1"
+        ).fetchone()
+        old_profile_id = int(old_profile["id"]) if old_profile is not None else None
+        job_count = int(
+            connection.execute("SELECT COUNT(*) FROM job_descriptions").fetchone()[0]
+        )
+        job_document_count = int(
+            connection.execute(
+                """
+                SELECT COUNT(*) FROM source_documents
+                WHERE document_type = 'job_description'
+                """
+            ).fetchone()[0]
+        )
+        if data["candidate_profile"] is None and (job_count or job_document_count):
+            raise ProfileDataError(
+                "岗位库存在时不能用空职业画像删除基础身份数据；岗位库完整迁移请使用ZIP备份。"
+            )
+        connection.execute(
+            """
+            DELETE FROM content_evidence_links
+            WHERE source_document_id IN (
+                SELECT id FROM source_documents
+                WHERE document_type != 'job_description'
+            )
+               OR target_type IN (
+                   'experience', 'project', 'skill_evidence', 'fact_confirmation'
+               )
+            """
+        )
+        for table in ("skill_evidence", "projects", "experiences", "skills"):
             connection.execute(f"DELETE FROM {table}")
-        added = self._insert_all(connection, payload["data"])
+        connection.execute(
+            "DELETE FROM source_documents WHERE document_type != 'job_description'"
+        )
+        connection.execute("DELETE FROM career_preferences")
+        if data["candidate_profile"] is None:
+            connection.execute("DELETE FROM candidate_profiles")
+            added = 0
+        else:
+            added = self._insert_all(connection, data)
+            new_profile = connection.execute(
+                "SELECT id FROM candidate_profiles ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            assert new_profile is not None
+            new_profile_id = int(new_profile["id"])
+            if old_profile_id is not None:
+                connection.execute(
+                    """
+                    UPDATE source_documents
+                    SET profile_id = ?
+                    WHERE profile_id = ? AND document_type = 'job_description'
+                    """,
+                    (new_profile_id, old_profile_id),
+                )
+                connection.execute(
+                    "DELETE FROM candidate_profiles WHERE id = ?",
+                    (old_profile_id,),
+                )
         return ImportResult("replace", added, 0, 0, 0)
 
     def _merge(

@@ -858,7 +858,14 @@ class ProfileRepository:
                 """,
                 (document_id,),
             ).fetchone()[0]
-        return int(direct) + int(evidence)
+            job_references = connection.execute(
+                """
+                SELECT COUNT(*) FROM job_descriptions
+                WHERE source_document_id = ?
+                """,
+                (document_id,),
+            ).fetchone()[0]
+        return int(direct) + int(evidence) + int(job_references)
 
     def delete_source_document_record(self, document_id: int) -> None:
         with database_connection(self.database_path) as connection:

@@ -9,6 +9,9 @@ import streamlit as st
 
 from job_workbench.config import AppPaths, get_paths, initialize_data_directories
 from job_workbench.database import initialize_database
+from job_workbench.jobs.page import render_active_job_card, render_job_library
+from job_workbench.jobs.repository import JobRepository
+from job_workbench.jobs.service import JobService
 from job_workbench.logging_config import configure_logging
 from job_workbench.profile.data_management_page import render_data_management
 from job_workbench.profile.page import render_profile_module
@@ -31,25 +34,29 @@ def _status_text(path: Path) -> str:
 def _render_home(paths: AppPaths) -> None:
     """渲染工作台首页。"""
     st.title("智能职业机会与求职工作台")
-    st.success("当前状态：职业画像与本地数据管理已启用")
-    st.write("当前阶段：第三阶段 B")
+    st.success("当前状态：职业画像、本地数据管理和岗位库已启用")
+    st.write("当前阶段：第四阶段 A")
     st.subheader("本地状态")
     st.write(f"数据目录状态：{_status_text(paths.data_dir)}")
     st.write(f"SQLite数据库状态：{_status_text(paths.database_path)}")
     st.subheader("业务模块")
     st.write("- 职业画像：当前可用")
     st.write("- 数据管理：当前可用")
-    for module in ("机会发现", "岗位库", "岗位匹配", "简历工作台", "面试训练", "能力补强", "投递跟踪"):
+    st.write("- 岗位库：当前可用")
+    render_active_job_card(JobService(JobRepository(paths.database_path)))
+    for module in ("机会发现", "岗位匹配", "简历工作台", "面试训练", "能力补强", "投递跟踪"):
         st.write(f"- {module}：尚未实现")
 
 
 def main() -> None:
-    """渲染首页和职业画像模块。"""
+    """渲染首页及当前已启用的业务模块。"""
     st.set_page_config(page_title="智能职业机会与求职工作台", page_icon="🧰")
     paths = prepare_application()
-    page = st.sidebar.radio("导航", ("首页", "职业画像", "数据管理"))
+    page = st.sidebar.radio("导航", ("首页", "职业画像", "岗位库", "数据管理"))
     if page == "职业画像":
         render_profile_module(paths)
+    elif page == "岗位库":
+        render_job_library(paths)
     elif page == "数据管理":
         render_data_management(paths)
     else:

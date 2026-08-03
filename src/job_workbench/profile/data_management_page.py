@@ -83,12 +83,13 @@ def render_data_management(paths: AppPaths) -> None:
     st.caption(
         "JSON用于结构化职业画像迁移与合并；ZIP用于数据库和原始材料的完整备份与恢复。"
     )
+    st.info("职业画像JSON不包含岗位库，完整迁移请使用ZIP备份。")
 
     st.subheader("最近一次操作结果")
     _show_latest_result()
 
     with st.expander("导出职业画像JSON", expanded=True):
-        st.write("导出结构化职业画像和材料索引，不包含原始文件内容。")
+        st.write("导出结构化职业画像和材料索引，不包含岗位库或原始文件内容。")
         if st.button("生成JSON导出", key="generate-profile-json"):
             try:
                 st.session_state["_profile_export_bytes"] = (
