@@ -707,3 +707,18 @@ class JobRepository:
                     "SELECT last_value FROM job_code_sequence WHERE id = 1"
                 ).fetchone()[0]
             )
+
+    def count_match_versions(self, job_id: int) -> int:
+        """返回岗位的下游匹配版本数量，供永久删除保护使用。"""
+        with database_connection(self.database_path) as connection:
+            exists = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='job_match_versions'"
+            ).fetchone()
+            if exists is None:
+                return 0
+            return int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM job_match_versions WHERE job_id = ?",
+                    (job_id,),
+                ).fetchone()[0]
+            )

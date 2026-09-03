@@ -668,6 +668,14 @@ class ProfileDataService:
                 """
             ).fetchone()[0]
         )
+        match_version_count = int(
+            connection.execute("SELECT COUNT(*) FROM job_match_versions").fetchone()[0]
+        )
+        if match_version_count:
+            raise ProfileDataError(
+                "已存在岗位匹配版本，不能使用replace替换职业画像；"
+                "请使用merge，完整迁移请使用ZIP备份。"
+            )
         if data["candidate_profile"] is None and (job_count or job_document_count):
             raise ProfileDataError(
                 "岗位库存在时不能用空职业画像删除基础身份数据；岗位库完整迁移请使用ZIP备份。"

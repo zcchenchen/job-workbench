@@ -248,7 +248,7 @@ def test_migration_backfills_existing_jobs_without_editing_old_migrations(
             """,
             (family_id,),
         )
-    assert apply_migrations(database_path) == [4]
+    assert apply_migrations(database_path) == [4, 5]
     with database_connection(database_path) as connection:
         version = connection.execute(
             "SELECT * FROM job_description_versions WHERE job_id = 1"

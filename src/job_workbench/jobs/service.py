@@ -26,12 +26,15 @@ class JobReferenceChecker(Protocol):
         ...
 
 
-class NoDownstreamJobReferences:
-    """第四阶段A尚无下游岗位业务表。"""
+class DatabaseJobReferences:
+    """检查已落库的岗位下游业务引用，防止级联删除历史结果。"""
+
+    def __init__(self, repository: JobRepository) -> None:
+        self.repository = repository
 
     def find_references(self, job_id: int) -> JobReferenceSummary:
-        del job_id
-        return JobReferenceSummary()
+        count = self.repository.count_match_versions(job_id)
+        return JobReferenceSummary(counts={"岗位匹配版本": count} if count else {})
 
 
 class JobReferencedError(JobValidationError):
@@ -50,7 +53,7 @@ class JobService:
     ) -> None:
         self.repository = repository
         self.attachment_service = attachment_service
-        self.reference_checker = reference_checker or NoDownstreamJobReferences()
+        self.reference_checker = reference_checker or DatabaseJobReferences(repository)
 
     def create_job(
         self,

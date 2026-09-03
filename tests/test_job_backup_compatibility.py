@@ -2,14 +2,19 @@ import json
 import sqlite3
 import zipfile
 
+import pytest
+
+from job_workbench.database import database_connection
 from job_workbench.jobs.file_service import JobAttachmentService
 from job_workbench.jobs.models import AttachmentInput
 from job_workbench.jobs.repository import JobRepository
 from job_workbench.jobs.service import JobService
 from job_workbench.jobs.structuring_repository import JobStructureRepository
 from job_workbench.jobs.structuring_service import JobStructuringService
+from job_workbench.matching.repository import MatchingRepository
+from job_workbench.matching.service import MatchingService
 from job_workbench.profile.backup import DATABASE_ARCHIVE_PATH, WorkbenchBackupService
-from job_workbench.profile.data_transfer import ProfileDataService
+from job_workbench.profile.data_transfer import ProfileDataError, ProfileDataService
 from job_workbench.profile.repository import ProfileRepository
 from tests.test_data_transfer import _populate_profile
 from tests.test_job_repository import _job_values
@@ -82,6 +87,41 @@ def test_zip_backup_restores_job_database_active_state_and_attachment(app_paths)
         },
     )
     structure_service.confirm_structure(int(structure["id"]))
+    matching_service = MatchingService(MatchingRepository(app_paths.database_path))
+    match = matching_service.create_draft()
+    match_item = matching_service.list_items(int(match["id"]))[0]
+    with database_connection(app_paths.database_path) as connection:
+        project_id = int(connection.execute("SELECT id FROM projects LIMIT 1").fetchone()[0])
+    matching_service.save_item(
+        int(match_item["id"]),
+        {
+            "match_status": "partial",
+            "risk_level": "medium",
+            "evidence_summary": "项目经历可部分证明",
+            "resume_strategy": "keep",
+            "resume_strategy_note": "只描述真实使用内容",
+            "interview_strategy": "normal",
+            "interview_strategy_note": "准备项目说明",
+            "notes": "",
+            "user_confirmed": True,
+        },
+        [{"evidence_type": "project", "evidence_id": project_id}],
+    )
+    matching_service.confirm_match(int(match["id"]))
+    profile_json = json.loads(
+        ProfileDataService(app_paths.database_path).export_json_bytes().decode("utf-8")
+    )
+    assert profile_json["metadata"]["format_version"] == "1.0"
+    assert not {
+        "job_match_versions",
+        "job_requirement_matches",
+        "requirement_evidence_links",
+    }.intersection(profile_json["data"])
+    with pytest.raises(ProfileDataError, match="岗位匹配版本"):
+        ProfileDataService(app_paths.database_path).import_json(
+            json.dumps(profile_json, ensure_ascii=False).encode("utf-8"),
+            mode="replace",
+        )
     profile_repository = ProfileRepository(app_paths.database_path)
     document = profile_repository.get_source_document(int(job["source_document_id"]))
     source_path = app_paths.data_dir / document["stored_relative_path"]
@@ -100,8 +140,13 @@ def test_zip_backup_restores_job_database_active_state_and_attachment(app_paths)
     with sqlite3.connect(extracted_database) as connection:
         assert connection.execute("SELECT COUNT(*) FROM job_descriptions").fetchone()[0] == 1
         assert connection.execute("SELECT job_id FROM active_job_state WHERE id=1").fetchone()[0] == job["id"]
+        assert connection.execute("SELECT COUNT(*) FROM job_match_versions").fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM job_requirement_matches").fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM requirement_evidence_links").fetchone()[0] == 1
 
     service.archive_job(int(job["id"]))
+    with database_connection(app_paths.database_path) as connection:
+        connection.execute("DELETE FROM job_match_versions")
     source_path.write_bytes(b"changed")
     backup_service.restore_backup(backup.path)
     restored_repository = JobRepository(app_paths.database_path)
@@ -121,6 +166,12 @@ def test_zip_backup_restores_job_database_active_state_and_attachment(app_paths)
             int(restored_structure["id"])
         )
     ) == 1
+    restored_matching = MatchingService(MatchingRepository(app_paths.database_path))
+    restored_match = restored_matching.get_current_match(int(restored_job["id"]))
+    assert restored_match is not None and restored_match["status"] == "confirmed"
+    restored_items = restored_matching.list_items(int(restored_match["id"]))
+    assert len(restored_items) == 1
+    assert restored_items[0]["evidence_links"][0]["evidence_type"] == "project"
     next_job = JobService(restored_repository).create_job(
         _job_values(
             int(restored_job["role_family_id"]),

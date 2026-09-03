@@ -25,6 +25,9 @@ def test_core_modules_can_be_imported() -> None:
     import job_workbench.jobs.service as job_service
     import job_workbench.jobs.structuring_repository as structuring_repository
     import job_workbench.jobs.structuring_service as structuring_service
+    import job_workbench.matching.page as matching_page
+    import job_workbench.matching.repository as matching_repository
+    import job_workbench.matching.service as matching_service
 
     assert callable(app.main)
     assert callable(config.get_paths)
@@ -41,6 +44,9 @@ def test_core_modules_can_be_imported() -> None:
     assert callable(job_page.render_job_library)
     assert structuring_repository.JobStructureRepository
     assert structuring_service.JobStructuringService
+    assert matching_repository.MatchingRepository
+    assert matching_service.MatchingService
+    assert callable(matching_page.render_matching_page)
 
 
 def test_streamlit_home_and_profile_module_load(
@@ -97,6 +103,17 @@ def test_job_library_page_loads(tmp_path: Path, monkeypatch) -> None:
     assert len(app.tabs) == 5
 
 
+def test_matching_page_prompts_when_no_active_job(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("JOB_WORKBENCH_DATA_DIR", str(tmp_path / "matching_empty"))
+    app_path = Path(__file__).parents[1] / "src" / "job_workbench" / "app.py"
+    app = AppTest.from_file(str(app_path), default_timeout=10)
+    app.run()
+    app.sidebar.radio[0].set_value("岗位匹配").run()
+    assert not app.exception
+    assert any(item.value == "岗位匹配" for item in app.title)
+    assert any("请先在岗位库中设置当前激活JD" in item.value for item in app.info)
+
+
 def test_home_page_shows_active_job_card(tmp_path: Path, monkeypatch) -> None:
     data_dir = tmp_path / "active_job_data"
     database_path = data_dir / "database" / "job_workbench.db"
@@ -130,3 +147,60 @@ def test_job_structuring_tab_loads_with_existing_job(
     assert not app.exception
     assert any(item.value == "JD结构化管理" for item in app.subheader)
     assert any(item.label == "选择岗位进行结构化" for item in app.selectbox)
+
+
+def test_matching_page_loads_with_confirmed_structure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from job_workbench.jobs.structuring_repository import JobStructureRepository
+    from job_workbench.jobs.structuring_service import JobStructuringService
+
+    data_dir = tmp_path / "matching_ready"
+    database_path = data_dir / "database" / "job_workbench.db"
+    initialize_database(database_path)
+    repository = JobRepository(database_path)
+    family_id = int(repository.list_role_families()[0]["id"])
+    job = JobService(repository).create_job(_job_values(family_id)).job
+    JobService(repository).activate_job(int(job["id"]))
+    structure_service = JobStructuringService(JobStructureRepository(database_path))
+    structure = structure_service.create_draft(int(job["id"]), copy_current=False)
+    structure_service.add_requirement(
+        int(structure["id"]),
+        {
+            "requirement_type": "skill",
+            "original_text": "Python",
+            "structured_description": "Python",
+            "importance": "high",
+            "is_mandatory": False,
+            "source_location": "任职要求",
+            "confirmation_status": "confirmed",
+            "display_order": 1,
+            "notes": "",
+        },
+    )
+    structure_service.confirm_structure(int(structure["id"]))
+    monkeypatch.setenv("JOB_WORKBENCH_DATA_DIR", str(data_dir))
+    app_path = Path(__file__).parents[1] / "src" / "job_workbench" / "app.py"
+    app = AppTest.from_file(str(app_path), default_timeout=10)
+    app.run()
+    app.sidebar.radio[0].set_value("岗位匹配").run()
+    assert not app.exception
+    assert any("当前岗位尚未建立匹配版本" in item.value for item in app.info)
+
+
+def test_matching_page_renders_existing_match(tmp_path: Path, monkeypatch) -> None:
+    from tests.test_job_matching import _build_matching_environment
+
+    data_dir = tmp_path / "matching_existing"
+    database_path = data_dir / "database" / "job_workbench.db"
+    initialize_database(database_path)
+    environment = _build_matching_environment(database_path)
+    environment["matching_service"].create_draft()
+    monkeypatch.setenv("JOB_WORKBENCH_DATA_DIR", str(data_dir))
+    app_path = Path(__file__).parents[1] / "src" / "job_workbench" / "app.py"
+    app = AppTest.from_file(str(app_path), default_timeout=20)
+    app.run()
+    app.sidebar.radio[0].set_value("岗位匹配").run()
+    assert not app.exception
+    assert any(item.value == "匹配概览" for item in app.subheader)
+    assert any(item.label == "全部保存" for item in app.button)

@@ -872,11 +872,19 @@ class ProfileRepository:
                 """,
                 (document_id,),
             ).fetchone()[0]
+            match_evidence_references = connection.execute(
+                """
+                SELECT COUNT(*) FROM requirement_evidence_links
+                WHERE source_document_id = ?
+                """,
+                (document_id,),
+            ).fetchone()[0]
         return (
             int(direct)
             + int(evidence)
             + int(job_references)
             + int(job_version_references)
+            + int(match_evidence_references)
         )
 
     def delete_source_document_record(self, document_id: int) -> None:
