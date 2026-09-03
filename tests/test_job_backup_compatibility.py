@@ -6,6 +6,8 @@ from job_workbench.jobs.file_service import JobAttachmentService
 from job_workbench.jobs.models import AttachmentInput
 from job_workbench.jobs.repository import JobRepository
 from job_workbench.jobs.service import JobService
+from job_workbench.jobs.structuring_repository import JobStructureRepository
+from job_workbench.jobs.structuring_service import JobStructuringService
 from job_workbench.profile.backup import DATABASE_ARCHIVE_PATH, WorkbenchBackupService
 from job_workbench.profile.data_transfer import ProfileDataService
 from job_workbench.profile.repository import ProfileRepository
@@ -62,6 +64,24 @@ def test_profile_replace_import_preserves_jobs_active_state_and_sequence(app_pat
 
 def test_zip_backup_restores_job_database_active_state_and_attachment(app_paths) -> None:
     repository, service, job = _create_job_with_attachment(app_paths)
+    structure_repository = JobStructureRepository(app_paths.database_path)
+    structure_service = JobStructuringService(structure_repository)
+    structure = structure_service.create_draft(int(job["id"]), copy_current=False)
+    structure_service.add_requirement(
+        int(structure["id"]),
+        {
+            "requirement_type": "skill",
+            "original_text": "熟悉Python",
+            "structured_description": "Python技能要求",
+            "importance": "high",
+            "is_mandatory": True,
+            "source_location": "任职要求第1条",
+            "confirmation_status": "confirmed",
+            "display_order": 1,
+            "notes": "",
+        },
+    )
+    structure_service.confirm_structure(int(structure["id"]))
     profile_repository = ProfileRepository(app_paths.database_path)
     document = profile_repository.get_source_document(int(job["source_document_id"]))
     source_path = app_paths.data_dir / document["stored_relative_path"]
@@ -92,6 +112,15 @@ def test_zip_backup_restores_job_database_active_state_and_attachment(app_paths)
     )
     restored_source = app_paths.data_dir / restored_document["stored_relative_path"]
     assert restored_source.read_bytes() == original_content
+    restored_structure = JobStructureRepository(
+        app_paths.database_path
+    ).get_current_structure(int(restored_job["id"]))
+    assert restored_structure["confirmation_status"] == "confirmed"
+    assert len(
+        JobStructureRepository(app_paths.database_path).list_requirements(
+            int(restored_structure["id"])
+        )
+    ) == 1
     next_job = JobService(restored_repository).create_job(
         _job_values(
             int(restored_job["role_family_id"]),

@@ -25,12 +25,15 @@ EXPECTED_TABLES = {
     "job_code_sequence",
     "job_descriptions",
     "active_job_state",
+    "job_description_versions",
+    "job_structure_versions",
+    "job_requirements",
 }
 
 
 def test_fresh_database_applies_all_profile_tables(tmp_path: Path) -> None:
     database_path = tmp_path / "fresh.db"
-    assert apply_migrations(database_path) == [1, 2, 3]
+    assert apply_migrations(database_path) == [1, 2, 3, 4]
     connection = connect(database_path)
     try:
         tables = {
@@ -54,11 +57,11 @@ def test_fresh_database_applies_all_profile_tables(tmp_path: Path) -> None:
 
 def test_migrations_are_idempotent(tmp_path: Path) -> None:
     database_path = tmp_path / "repeat.db"
-    assert apply_migrations(database_path) == [1, 2, 3]
+    assert apply_migrations(database_path) == [1, 2, 3, 4]
     assert apply_migrations(database_path) == []
     connection = connect(database_path)
     try:
-        assert connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 3
+        assert connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 4
     finally:
         connection.close()
 

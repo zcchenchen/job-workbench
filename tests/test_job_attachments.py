@@ -96,3 +96,23 @@ def test_attachment_only_job_and_reference_protection(
     )
     assert deleted.attachment_deleted is True
     assert profile_repository.get_source_document(document_id) is None
+
+
+def test_old_jd_attachment_remains_protected_by_source_version(
+    attachment_environment,
+) -> None:
+    _, attachment_service, job_service, family_id = attachment_environment
+    first = job_service.create_job(
+        _job_values(family_id, raw_content=""),
+        attachment=AttachmentInput("第一版.pdf", b"%PDF first version"),
+    ).job
+    old_document_id = int(first["source_document_id"])
+    updated = job_service.update_job(
+        int(first["id"]),
+        _job_values(family_id, raw_content=""),
+        attachment=AttachmentInput("第二版.pdf", b"%PDF second version"),
+        version_change_reason="招聘方替换附件",
+    ).job
+    assert int(updated["source_document_id"]) != old_document_id
+    with pytest.raises(DocumentReferencedError):
+        attachment_service.storage.delete_unreferenced(old_document_id)

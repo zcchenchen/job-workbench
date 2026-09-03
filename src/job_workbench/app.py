@@ -34,15 +34,15 @@ def _status_text(path: Path) -> str:
 def _render_home(paths: AppPaths) -> None:
     """渲染工作台首页。"""
     st.title("智能职业机会与求职工作台")
-    st.success("当前状态：职业画像、本地数据管理和岗位库已启用")
-    st.write("当前阶段：第四阶段 A")
+    st.success("当前状态：职业画像、本地数据管理、岗位库和JD结构化已启用")
+    st.write("当前阶段：第四阶段 B")
     st.subheader("本地状态")
     st.write(f"数据目录状态：{_status_text(paths.data_dir)}")
     st.write(f"SQLite数据库状态：{_status_text(paths.database_path)}")
     st.subheader("业务模块")
     st.write("- 职业画像：当前可用")
     st.write("- 数据管理：当前可用")
-    st.write("- 岗位库：当前可用")
+    st.write("- 岗位库与人工JD结构化：当前可用")
     render_active_job_card(JobService(JobRepository(paths.database_path)))
     for module in ("机会发现", "岗位匹配", "简历工作台", "面试训练", "能力补强", "投递跟踪"):
         st.write(f"- {module}：尚未实现")

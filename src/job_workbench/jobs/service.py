@@ -94,6 +94,7 @@ class JobService:
         *,
         attachment: AttachmentInput | None = None,
         clear_attachment: bool = False,
+        version_change_reason: str = "",
     ) -> JobMutationResult:
         current = self.repository.get_job(job_id)
         if current is None:
@@ -118,7 +119,11 @@ class JobService:
             prepared = prepare_job_values(payload)
             duplicates = self.find_duplicates(prepared, exclude_job_id=job_id)
             warnings.extend(self._duplicate_warnings(duplicates))
-            job = self.repository.update_job(job_id, prepared)
+            job = self.repository.update_job(
+                job_id,
+                prepared,
+                version_change_reason=version_change_reason,
+            )
         except Exception:
             if (
                 attachment_result is not None

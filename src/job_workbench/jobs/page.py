@@ -12,6 +12,14 @@ from job_workbench.jobs.file_service import JobAttachmentService
 from job_workbench.jobs.models import AttachmentInput, JobFilters
 from job_workbench.jobs.repository import JobRepository
 from job_workbench.jobs.service import JobReferencedError, JobService
+from job_workbench.jobs.structuring_repository import JobStructureRepository
+from job_workbench.jobs.structuring_service import JobStructuringService
+from job_workbench.jobs.structuring_validators import (
+    IMPORTANCE_LABELS,
+    REQUIREMENT_CONFIRMATION_LABELS,
+    REQUIREMENT_TYPE_LABELS,
+    STRUCTURE_STATUS_LABELS,
+)
 from job_workbench.jobs.validators import (
     INTEREST_LABELS,
     MANAGEMENT_STATUS_LABELS,
@@ -86,6 +94,8 @@ def render_job_library(paths: AppPaths) -> None:
     repository = JobRepository(paths.database_path)
     attachment_service = JobAttachmentService(paths)
     service = JobService(repository, attachment_service=attachment_service)
+    structure_repository = JobStructureRepository(paths.database_path)
+    structure_service = JobStructuringService(structure_repository)
     st.title("岗位库与JD管理")
     st.caption("当前阶段只保存和管理岗位资料，不进行AI解析、匹配或推荐。")
     _show_message()
@@ -93,7 +103,9 @@ def render_job_library(paths: AppPaths) -> None:
     _render_pending_activation(service, repository)
     _render_pending_archive(service, repository)
 
-    tabs = st.tabs(("新增岗位", "岗位列表", "岗位详情", "岗位分类管理"))
+    tabs = st.tabs(
+        ("新增岗位", "岗位列表", "岗位详情", "JD结构化", "岗位分类管理")
+    )
     with tabs[0]:
         _render_create_job(repository, service, attachment_service)
     with tabs[1]:
@@ -101,6 +113,8 @@ def render_job_library(paths: AppPaths) -> None:
     with tabs[2]:
         _render_job_details(repository, service, attachment_service)
     with tabs[3]:
+        _render_job_structuring(repository, structure_repository, structure_service)
+    with tabs[4]:
         _render_categories(repository)
 
 
@@ -219,6 +233,12 @@ def _render_job_form(
                 "来源链接", value=str(values.get("source_url", ""))
             )
             notes = st.text_area("备注", value=str(values.get("notes", "")))
+            version_change_reason = st.text_input(
+                "JD内容变更原因",
+                value="",
+                help="仅当JD原文、附件、来源、岗位名称或公司发生变化时用于新版本说明。",
+                disabled=current is None,
+            )
             clear_attachment = st.checkbox(
                 "取消当前附件关联",
                 value=False,
@@ -241,6 +261,7 @@ def _render_job_form(
         "interest_level": interest,
         "management_status": status,
         "notes": notes,
+        "version_change_reason": version_change_reason,
     }
     return submitted, payload, attachment, clear_attachment
 
@@ -410,6 +431,9 @@ def _render_job_details(
                         payload,
                         attachment=attachment,
                         clear_attachment=clear_attachment,
+                        version_change_reason=str(
+                            payload.pop("version_change_reason", "")
+                        ),
                     )
                     message = f"{result.job['job_code']} 已更新。"
                     if result.warnings:
@@ -487,6 +511,316 @@ def _show_job_detail(job: dict[str, Any]) -> None:
         st.code(job["raw_content"], language=None)
     else:
         st.info("该岗位只保存了原始附件，当前版本不自动解析正文。")
+
+
+def _render_job_structuring(
+    job_repository: JobRepository,
+    structure_repository: JobStructureRepository,
+    service: JobStructuringService,
+) -> None:
+    """人工维护JD结构化版本及其要求条目。"""
+    st.subheader("JD结构化管理")
+    st.caption("本阶段仅支持人工录入和确认，不进行AI提取或岗位匹配。")
+    jobs = job_repository.list_jobs(JobFilters(archive_filter="all"))
+    if not jobs:
+        st.info("请先新增岗位，再维护JD结构化内容。")
+        return
+    job_ids = [int(item["id"]) for item in jobs]
+    selected_id = st.selectbox(
+        "选择岗位进行结构化",
+        job_ids,
+        format_func=lambda item: next(
+            f"{job['job_code']}｜{job['company_name']}｜{job['job_title']}"
+            for job in jobs
+            if int(job["id"]) == item
+        ),
+        key="structure-job-selection",
+    )
+    job = job_repository.get_job(selected_id)
+    assert job is not None
+    current = service.get_current_structure(selected_id)
+    versions = job_repository.list_job_versions(selected_id)
+    columns = st.columns(3)
+    columns[0].metric("岗位编号", job["job_code"])
+    columns[1].metric("JD来源版本", f"V{versions[0]['version_number']}")
+    columns[2].metric(
+        "结构化状态",
+        "未建立"
+        if current is None
+        else STRUCTURE_STATUS_LABELS[current["confirmation_status"]],
+    )
+    if current is not None and current["is_outdated"]:
+        st.warning("JD来源内容已经更新，当前结构化版本可能过期，请建立新草稿复核。")
+    if job["archived_at"] is not None:
+        st.info("该岗位已归档，结构化历史只能查看。取消归档后才能新建或编辑草稿。")
+    elif (
+        current is None
+        or current["confirmation_status"] != "draft"
+        or bool(current["is_outdated"])
+    ):
+        with st.form(f"create-structure-{selected_id}"):
+            reason = st.text_input(
+                "新版本原因",
+                value=(
+                    "首次人工结构化"
+                    if current is None
+                    else "JD来源已更新，重新复核结构化要求"
+                    if current["is_outdated"]
+                    else "复核或修正JD要求"
+                ),
+            )
+            copy_current = st.checkbox(
+                "复制当前结构化要求",
+                value=current is not None,
+                disabled=current is None,
+            )
+            create_draft = st.form_submit_button("新建结构化草稿")
+        if create_draft:
+            try:
+                draft = service.create_draft(
+                    selected_id,
+                    change_reason=reason,
+                    copy_current=copy_current,
+                )
+                _remember_message(f"结构化草稿 V{draft['version_number']} 已建立。")
+            except JobValidationError as exc:
+                st.error(str(exc))
+
+    current = service.get_current_structure(selected_id)
+    if current is not None:
+        _show_structure_header(current)
+        requirements = service.list_requirements(int(current["id"]))
+        _show_requirements(requirements)
+        if (
+            current["confirmation_status"] == "draft"
+            and not current["is_outdated"]
+            and job["archived_at"] is None
+        ):
+            _render_requirement_editor(service, int(current["id"]), requirements)
+            st.divider()
+            st.warning("确认后该版本将锁定；后续修改需要新建结构化版本。")
+            confirmed = st.checkbox(
+                "我已复核所有JD要求",
+                key=f"confirm-structure-check-{current['id']}",
+            )
+            if st.button(
+                "确认结构化版本",
+                disabled=not confirmed,
+                key=f"confirm-structure-{current['id']}",
+            ):
+                try:
+                    service.confirm_structure(int(current["id"]))
+                    _remember_message(
+                        f"结构化版本 V{current['version_number']} 已确认。"
+                    )
+                except JobValidationError as exc:
+                    st.error(str(exc))
+
+    st.subheader("版本历史")
+    structures = service.list_structures(selected_id)
+    if not structures:
+        st.info("暂无结构化版本。")
+    else:
+        st.dataframe(
+            [
+                {
+                    "结构版本": f"V{item['version_number']}",
+                    "绑定JD版本": f"V{item['job_version_number']}",
+                    "状态": STRUCTURE_STATUS_LABELS[item["confirmation_status"]],
+                    "当前": "是" if item["is_current"] else "否",
+                    "可能过期": "是" if item["is_outdated"] else "否",
+                    "变更原因": item["change_reason"],
+                    "创建时间": item["created_at"],
+                }
+                for item in structures
+            ],
+            hide_index=True,
+            use_container_width=True,
+        )
+    with st.expander("查看JD来源版本"):
+        st.dataframe(
+            [
+                {
+                    "版本": f"V{item['version_number']}",
+                    "岗位名称": item["job_title"],
+                    "公司": item["company_name"],
+                    "原始附件": item["original_filename"] or "无",
+                    "变更原因": item["change_reason"],
+                    "创建时间": item["created_at"],
+                }
+                for item in versions
+            ],
+            hide_index=True,
+            use_container_width=True,
+        )
+
+
+def _show_structure_header(structure: dict[str, Any]) -> None:
+    st.subheader(f"当前结构化版本 V{structure['version_number']}")
+    st.write(
+        f"绑定JD来源版本：V{structure['job_version_number']}｜"
+        f"状态：{STRUCTURE_STATUS_LABELS[structure['confirmation_status']]}｜"
+        f"来源：用户人工维护"
+    )
+    st.caption(f"变更原因：{structure['change_reason'] or '未填写'}")
+
+
+def _show_requirements(requirements: list[dict[str, Any]]) -> None:
+    if not requirements:
+        st.info("当前版本还没有JD要求，请逐条添加。")
+        return
+    st.dataframe(
+        [
+            {
+                "顺序": item["display_order"],
+                "类型": REQUIREMENT_TYPE_LABELS[item["requirement_type"]],
+                "要求原文": item["original_text"],
+                "结构化说明": item["structured_description"],
+                "重要程度": IMPORTANCE_LABELS[item["importance"]],
+                "硬门槛": "是" if item["is_mandatory"] else "否",
+                "原文位置": item["source_location"],
+                "确认状态": REQUIREMENT_CONFIRMATION_LABELS[
+                    item["confirmation_status"]
+                ],
+            }
+            for item in requirements
+        ],
+        hide_index=True,
+        use_container_width=True,
+    )
+
+
+def _requirement_fields(prefix: str, current: dict[str, Any] | None = None) -> dict[str, Any]:
+    values = current or {}
+    requirement_types = tuple(REQUIREMENT_TYPE_LABELS)
+    importance_values = tuple(IMPORTANCE_LABELS)
+    confirmation_values = tuple(REQUIREMENT_CONFIRMATION_LABELS)
+    requirement_type = st.selectbox(
+        "要求类型",
+        requirement_types,
+        index=requirement_types.index(str(values.get("requirement_type", "must_have"))),
+        format_func=REQUIREMENT_TYPE_LABELS.get,
+        key=f"{prefix}-type",
+    )
+    original_text = st.text_area(
+        "JD要求原文",
+        value=str(values.get("original_text", "")),
+        key=f"{prefix}-original",
+    )
+    structured_description = st.text_area(
+        "结构化说明（选填）",
+        value=str(values.get("structured_description", "")),
+        help="用简洁语言说明该要求，不改变原文事实。",
+        key=f"{prefix}-description",
+    )
+    columns = st.columns(3)
+    importance = columns[0].selectbox(
+        "重要程度",
+        importance_values,
+        index=importance_values.index(str(values.get("importance", "medium"))),
+        format_func=IMPORTANCE_LABELS.get,
+        key=f"{prefix}-importance",
+    )
+    mandatory = columns[1].checkbox(
+        "是否硬门槛",
+        value=bool(values.get("is_mandatory", False)),
+        key=f"{prefix}-mandatory",
+    )
+    confirmation = columns[2].selectbox(
+        "确认状态",
+        confirmation_values,
+        index=confirmation_values.index(
+            str(values.get("confirmation_status", "confirmed"))
+        ),
+        format_func=REQUIREMENT_CONFIRMATION_LABELS.get,
+        key=f"{prefix}-confirmation",
+    )
+    source_location = st.text_input(
+        "原文位置（选填）",
+        value=str(values.get("source_location", "")),
+        placeholder="例如：任职要求第3条",
+        key=f"{prefix}-location",
+    )
+    display_order = st.number_input(
+        "显示顺序",
+        value=int(values.get("display_order", 0)),
+        step=1,
+        key=f"{prefix}-order",
+    )
+    notes = st.text_input(
+        "备注（选填）",
+        value=str(values.get("notes", "")),
+        key=f"{prefix}-notes",
+    )
+    return {
+        "requirement_type": requirement_type,
+        "original_text": original_text,
+        "structured_description": structured_description,
+        "importance": importance,
+        "is_mandatory": mandatory,
+        "source_location": source_location,
+        "confirmation_status": confirmation,
+        "display_order": display_order,
+        "notes": notes,
+    }
+
+
+def _render_requirement_editor(
+    service: JobStructuringService,
+    structure_id: int,
+    requirements: list[dict[str, Any]],
+) -> None:
+    with st.expander("新增JD要求", expanded=not requirements):
+        with st.form(f"add-requirement-{structure_id}"):
+            values = _requirement_fields(f"add-requirement-{structure_id}")
+            submitted = st.form_submit_button("新增要求")
+        if submitted:
+            try:
+                service.add_requirement(structure_id, values)
+                _remember_message("JD要求已新增。")
+            except JobValidationError as exc:
+                st.error(str(exc))
+    if not requirements:
+        return
+    with st.expander("编辑或删除JD要求"):
+        requirement_id = st.selectbox(
+            "选择要求",
+            [int(item["id"]) for item in requirements],
+            format_func=lambda item: next(
+                f"{REQUIREMENT_TYPE_LABELS[row['requirement_type']]}｜{row['original_text'][:40]}"
+                for row in requirements
+                if int(row["id"]) == item
+            ),
+            key=f"edit-requirement-selection-{structure_id}",
+        )
+        selected = next(
+            row for row in requirements if int(row["id"]) == requirement_id
+        )
+        with st.form(f"edit-requirement-{requirement_id}"):
+            values = _requirement_fields(
+                f"edit-requirement-{requirement_id}", selected
+            )
+            submitted = st.form_submit_button("保存要求修改")
+        if submitted:
+            try:
+                service.update_requirement(requirement_id, values)
+                _remember_message("JD要求已更新。")
+            except JobValidationError as exc:
+                st.error(str(exc))
+        delete_confirmed = st.checkbox(
+            "确认删除所选要求",
+            key=f"delete-requirement-confirm-{requirement_id}",
+        )
+        if st.button(
+            "删除所选要求",
+            disabled=not delete_confirmed,
+            key=f"delete-requirement-{requirement_id}",
+        ):
+            try:
+                service.delete_requirement(requirement_id)
+                _remember_message("JD要求已删除。")
+            except JobValidationError as exc:
+                st.error(str(exc))
 
 
 def _render_pending_activation(service: JobService, repository: JobRepository) -> None:

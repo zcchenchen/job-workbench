@@ -23,6 +23,8 @@ def test_core_modules_can_be_imported() -> None:
     import job_workbench.jobs.page as job_page
     import job_workbench.jobs.repository as job_repository
     import job_workbench.jobs.service as job_service
+    import job_workbench.jobs.structuring_repository as structuring_repository
+    import job_workbench.jobs.structuring_service as structuring_service
 
     assert callable(app.main)
     assert callable(config.get_paths)
@@ -37,6 +39,8 @@ def test_core_modules_can_be_imported() -> None:
     assert job_service.JobService
     assert job_file_service.JobAttachmentService
     assert callable(job_page.render_job_library)
+    assert structuring_repository.JobStructureRepository
+    assert structuring_service.JobStructuringService
 
 
 def test_streamlit_home_and_profile_module_load(
@@ -90,7 +94,7 @@ def test_job_library_page_loads(tmp_path: Path, monkeypatch) -> None:
     app.sidebar.radio[0].set_value("岗位库").run()
     assert not app.exception
     assert any(item.value == "岗位库与JD管理" for item in app.title)
-    assert len(app.tabs) == 4
+    assert len(app.tabs) == 5
 
 
 def test_home_page_shows_active_job_card(tmp_path: Path, monkeypatch) -> None:
@@ -107,3 +111,22 @@ def test_home_page_shows_active_job_card(tmp_path: Path, monkeypatch) -> None:
     app.run()
     assert not app.exception
     assert any(item.value == "JD001" for item in app.metric)
+
+
+def test_job_structuring_tab_loads_with_existing_job(
+    tmp_path: Path, monkeypatch
+) -> None:
+    data_dir = tmp_path / "job_structuring_data"
+    database_path = data_dir / "database" / "job_workbench.db"
+    initialize_database(database_path)
+    repository = JobRepository(database_path)
+    family_id = int(repository.list_role_families()[0]["id"])
+    JobService(repository).create_job(_job_values(family_id))
+    monkeypatch.setenv("JOB_WORKBENCH_DATA_DIR", str(data_dir))
+    app_path = Path(__file__).parents[1] / "src" / "job_workbench" / "app.py"
+    app = AppTest.from_file(str(app_path), default_timeout=30)
+    app.run()
+    app.sidebar.radio[0].set_value("岗位库").run()
+    assert not app.exception
+    assert any(item.value == "JD结构化管理" for item in app.subheader)
+    assert any(item.label == "选择岗位进行结构化" for item in app.selectbox)

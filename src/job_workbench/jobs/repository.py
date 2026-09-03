@@ -234,12 +234,25 @@ class JobRepository:
                 (job_code, *self._job_payload(values)),
             )
             job_id = int(cursor.lastrowid)
+            self._insert_job_version(
+                connection,
+                job_id,
+                values,
+                change_reason="首次保存JD",
+            )
         job = self.get_job(job_id)
         assert job is not None
         return job
 
-    def update_job(self, job_id: int, values: dict[str, Any]) -> dict[str, Any]:
+    def update_job(
+        self,
+        job_id: int,
+        values: dict[str, Any],
+        *,
+        version_change_reason: str = "",
+    ) -> dict[str, Any]:
         with database_connection(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
             self._validate_job_references(connection, values)
             current = connection.execute(
                 "SELECT archived_at FROM job_descriptions WHERE id = ?", (job_id,)
@@ -264,6 +277,22 @@ class JobRepository:
             )
             if cursor.rowcount != 1:
                 raise JobNotFoundError("岗位不存在。")
+            latest_version = connection.execute(
+                """
+                SELECT * FROM job_description_versions
+                WHERE job_id = ?
+                ORDER BY version_number DESC
+                LIMIT 1
+                """,
+                (job_id,),
+            ).fetchone()
+            if latest_version is None or self._job_source_changed(latest_version, values):
+                self._insert_job_version(
+                    connection,
+                    job_id,
+                    values,
+                    change_reason=version_change_reason or "JD来源内容发生变化",
+                )
         job = self.get_job(job_id)
         assert job is not None
         return job
@@ -292,6 +321,98 @@ class JobRepository:
                 "notes",
             )
         )
+
+    @staticmethod
+    def _job_source_changed(
+        latest_version: sqlite3.Row, values: dict[str, Any]
+    ) -> bool:
+        """只在JD来源快照发生变化时创建新版本。"""
+        return any(
+            latest_version[field] != values[field]
+            for field in (
+                "job_title",
+                "company_name",
+                "source_platform",
+                "source_url",
+                "raw_content",
+                "normalized_content_hash",
+                "source_document_id",
+            )
+        )
+
+    @staticmethod
+    def _insert_job_version(
+        connection: sqlite3.Connection,
+        job_id: int,
+        values: dict[str, Any],
+        *,
+        change_reason: str,
+    ) -> int:
+        """在当前事务中保存不可变的JD来源快照。"""
+        next_version = int(
+            connection.execute(
+                """
+                SELECT COALESCE(MAX(version_number), 0) + 1
+                FROM job_description_versions
+                WHERE job_id = ?
+                """,
+                (job_id,),
+            ).fetchone()[0]
+        )
+        cursor = connection.execute(
+            """
+            INSERT INTO job_description_versions(
+                job_id, version_number, job_title, company_name,
+                source_platform, source_url, raw_content,
+                normalized_content_hash, source_document_id, change_reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                job_id,
+                next_version,
+                values["job_title"],
+                values["company_name"],
+                values["source_platform"],
+                values["source_url"],
+                values["raw_content"],
+                values["normalized_content_hash"],
+                values["source_document_id"],
+                change_reason.strip(),
+            ),
+        )
+        return int(cursor.lastrowid)
+
+    def list_job_versions(self, job_id: int) -> list[dict[str, Any]]:
+        with database_connection(self.database_path) as connection:
+            rows = connection.execute(
+                """
+                SELECT v.*, sd.original_filename
+                FROM job_description_versions v
+                LEFT JOIN source_documents sd ON sd.id = v.source_document_id
+                WHERE v.job_id = ?
+                ORDER BY v.version_number DESC
+                """,
+                (job_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_job_version(self, version_id: int) -> dict[str, Any] | None:
+        with database_connection(self.database_path) as connection:
+            return _dict(
+                connection.execute(
+                    """
+                    SELECT v.*, sd.original_filename
+                    FROM job_description_versions v
+                    LEFT JOIN source_documents sd ON sd.id = v.source_document_id
+                    WHERE v.id = ?
+                    """,
+                    (version_id,),
+                ).fetchone()
+            )
+
+    def get_latest_job_version(self, job_id: int) -> dict[str, Any] | None:
+        versions = self.list_job_versions(job_id)
+        return versions[0] if versions else None
 
     @staticmethod
     def _validate_job_references(
